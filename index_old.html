@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>AWS Transcribe Streaming Client</title>
+  <style>
+    #transcript { margin-top: 20px; white-space: pre-wrap; }
+    button { margin-right: 10px; }
+  </style>
+</head>
+<body>
+  <h1>Real-time Audio Transcription</h1>
+  <button onclick="startTranscription()">Start Transcription</button>
+  <button onclick="stopTranscription()">Stop Transcription</button>
+  <div id="transcript">Click "Start Transcription" to begin...</div>
+  <script>
+    let ws;
+    let audioContext;
+    let processor;
+    let source;
+    let stream;
+    let isStreaming = false;
+    let keepAliveInterval;
+
+    async function startTranscription() {
+      if (isStreaming) {
+        console.log('Transcription already running');
+        document.getElementById('transcript').innerText += '\nTranscription already running';
+        return;
+      }
+
+      try {
+        // Initialize WebSocket
+        ws = new WebSocket('ws://localhost:3000'); // Use wss:// in production
+        ws.binaryType = 'arraybuffer'; // Ensure binary PCM data
+
+        ws.onopen = () => {
+          console.log('WebSocket connected');
+          document.getElementById('transcript').innerText = 'WebSocket connected. Initializing microphone...';
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            console.log('Received:', data);
+            const transcriptDiv = document.getElementById('transcript');
+            if (data.status === 'connected') {
+              transcriptDiv.innerText = 'Connected to server. Sending audio...';
+            } else if (data.transcript) {
+              transcriptDiv.innerText += `\n[${data.type}]: ${data.transcript} (${data.startTime}s - ${data.endTime}s)`;
+            } else if (data.error) {
+              transcriptDiv.innerText += `\nError: ${data.error}`;
+            }
+          } catch (err) {
+            console.error('Error parsing WebSocket message:', err);
+            document.getElementById('transcript').innerText += '\nError parsing server message';
+          }
+        };
+
+        ws.onerror = (err) => {
+          console.error('WebSocket error:', err);
+          document.getElementById('transcript').innerText += '\nWebSocket error occurred';
+        };
+
+        ws.onclose = () => {
+          console.log('WebSocket closed');
+          document.getElementById('transcript').innerText += '\nWebSocket closed';
+          stopTranscription();
+        };
+
+        // Initialize microphone and AudioContext
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ 
+            audio: {
+              sampleRate: 16000, // Request 16kHz
+              channelCount: 1,   // Mono
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false
+            }
+          });
+          console.log('Microphone access granted');
+          document.getElementById('transcript').innerText += '\nMicrophone access granted';
+        } catch (err) {
+          throw new Error(`Microphone access denied: ${err.message}`);
+        }
+
+        audioContext = new AudioContext({ sampleRate: 16000 });
+        await audioContext.resume(); // Ensure context is running
+        console.log('AudioContext state:', audioContext.state);
+
+        source = audioContext.createMediaStreamSource(stream);
+        processor = audioContext.createScriptProcessor(2048, 1, 1); // 2048 samples ~128ms at 16kHz
+
+
+        processor.onaudioprocess = (e) => {
+            if (!isStreaming) return;
+
+            const input = e.inputBuffer?.getChannelData(0); // Float32Array
+            if (!input || input.length === 0) {
+                console.warn("No audio input received");
+                return;
+            }
+
+            // Convert Float32 [-1,1] → Int16 PCM [-32768,32767]
+            const buffer = new Int16Array(input.length);
+            let isSilent = true;
+            for (let i = 0; i < input.length; i++) {
+                const s = Math.max(-1, Math.min(1, input[i])); // clamp
+                const val = s < 0 ? s * 0x8000 : s * 0x7fff;   // scale to int16
+                buffer[i] = val;
+                if (val !== 0) isSilent = false; // detect silence
+            }
+
+            // Send only non-silent PCM frames
+            if (!isSilent && ws.readyState === WebSocket.OPEN) {
+                ws.send(buffer.buffer); // send raw PCM chunk
+                console.log(`Sent PCM chunk: ${buffer.buffer.byteLength} bytes`);
+            } else {
+                console.log("Skipped silent PCM chunk");
+            }
+        };
+
+        source.connect(processor);
+        processor.connect(audioContext.destination);
+        isStreaming = true;
+
+        // Keep-alive: Send silence every 5 seconds
+        keepAliveInterval = setInterval(() => {
+          if (!isStreaming || ws.readyState !== WebSocket.OPEN) {
+            clearInterval(keepAliveInterval);
+            return;
+          }
+          const silenceChunk = new Int16Array(2048).buffer; // ~128ms silence
+          ws.send(silenceChunk);
+          console.log('Sent silence chunk');
+          document.getElementById('transcript').innerText += '\nSent silence chunk';
+        }, 5000);
+
+      } catch (err) {
+        console.error('Failed to start transcription:', err);
+        document.getElementById('transcript').innerText += `\nError: ${err.message}`;
+        stopTranscription();
+      }
+    }
+
+    function stopTranscription() {
+      if (!isStreaming) return;
+      isStreaming = false;
+    //   clearInterval(keepAliveInterval);
+      if (processor) {
+        processor.disconnect();
+        processor = null;
+      }
+      if (source) {
+        source.disconnect();
+        source = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+        stream = null;
+      }
+      if (audioContext) {
+        audioContext.close();
+        audioContext = null;
+      }
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      console.log('Transcription stopped');
+      document.getElementById('transcript').innerText += '\nTranscription stopped';
+    }
+  </script>
+</body>
+</html>
