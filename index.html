@@ -36,6 +36,7 @@
         ws.onopen = () => {
           console.log('WebSocket connected');
           document.getElementById('transcript').innerText = 'WebSocket connected. Initializing microphone...';
+          ws.send('start_transcription'); // Notify server to start
         };
 
         ws.onmessage = (event) => {

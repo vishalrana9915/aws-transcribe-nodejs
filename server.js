@@ -33,36 +33,6 @@ const wss = new WebSocket.Server({ server });
 app.get("/", (req, res) => {
   res.send("AWS Transcribe Streaming Backend Ready");
 });
-// Function to check if a Uint8Array chunk is silent (all zeros)
-function isSilent(uint8Arr) {
-  if (
-    !uint8Arr ||
-    !(uint8Arr instanceof Uint8Array) ||
-    uint8Arr?.length === 0
-  ) {
-    return true; // treat invalid or empty as silent
-  }
-
-  for (let i = 0; i < uint8Arr.length; i++) {
-    if (uint8Arr?.[i] !== 0) return false;
-  }
-  return true;
-}
-
-// Whenever you get a new chunk:
-function pushAudioChunk(uint8Arr) {
-  if (!(uint8Arr instanceof Uint8Array)) {
-    console.error("Invalid chunk: not a Uint8Array");
-    return;
-  }
-
-  if (!isSilent(uint8Arr)) {
-    audioStream.push(Buffer.from(uint8Arr));
-  } else {
-    console.log("Skipped silent chunk");
-  }
-}
-
 // Queue for audio chunks
 const audioQueue = [];
 let pushResolve;
